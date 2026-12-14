@@ -1,0 +1,73 @@
+# OS artifacts
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+*.lnk
+
+# IDEs and editors
+.vscode/
+.idea/
+*.sublime-workspace
+*.sublime-project
+*.swp
+*.swo
+*~
+.vim/
+.emacs.d/
+*.iml
+.classpath
+.project
+.c9/
+*.launch
+.settings/
+*.sublime-workspace
+
+# OS temp files
+*.tmp
+*.temp
+*.bak
+*~
+.~*
+
+# General build artifacts (language-agnostic)
+build/
+dist/
+out/
+
+# Environment/dependency files (generic)
+.env
+.env.local
+.env.*.local
+.env.production.local
+# >>> velle:dev-gitignore-python >>>
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+venv/
+env/
+.venv/
+ENV/
+env.bak/
+venv.bak/
+.python-version
+*.egg-info/
+.eggs/
+*.whl
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.hypothesis/
+dist/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+# <<< velle:dev-gitignore-python <<<
+
+saves/
