@@ -19,6 +19,7 @@ import os
 import random
 import statistics
 from collections import Counter
+from pathlib import Path
 
 from battleship_solver import Board, random_uniform_layout, fmt_cell, SUNK
 
@@ -110,19 +111,174 @@ def test_uniformity(games, trials: int, rng: random.Random):
 
 
 # --------------------------------------------------------------------------- #
+#  Test 3: are ships biased towards the edges?
+# --------------------------------------------------------------------------- #
+
+
+def p_touch_border_lone(n: int, s: int) -> float:
+    """Exact P(a single ship of length s touches the border), no other ships.
+
+    Placements: 2n(n-s+1).  Those avoiding the border lie in the (n-2)^2 core.
+    """
+    total = 2 * n * (n - s + 1)
+    if total <= 0:
+        return float("nan")
+    span = (n - 2) - s + 1
+    inner = 2 * (n - 2) * span if (n > 2 and span > 0) else 0
+    return 1.0 - inner / total
+
+
+def ship_touches_border(n: int, cells) -> bool:
+    return any(x // n in (0, n - 1) or x % n in (0, n - 1) for x in cells)
+
+
+def ship_border_distance(n: int, cells) -> int:
+    """Chebyshev distance from the ship to the nearest wall (0 = touching)."""
+    return min(min(x // n, n - 1 - x // n, x % n, n - 1 - x % n) for x in cells)
+
+
+def edge_stats(n: int, ships) -> dict:
+    """Per-ship-length statistics for one layout."""
+    out: dict = {}
+    for cells in ships:
+        s = len(cells)
+        rec = out.setdefault(s, {"touch": 0, "dist": 0, "count": 0})
+        rec["touch"] += ship_touches_border(n, cells)
+        rec["dist"] += ship_border_distance(n, cells)
+        rec["count"] += 1
+    return out
+
+
+def test_edge_bias(games, trials: int, rng: random.Random):
+    """Pooled test for an excess of ships touching the grid border.
+
+    The per-configuration table that preceded this was fragmented into groups
+    of one or two ships, where no test has power and most p-values cannot even
+    get small.  Here every ship contributes to one statistic, and the null is
+    the same corpus re-simulated under uniform layouts.
+    """
+    # ---- observed ---------------------------------------------------- #
+    obs_touch = obs_dist = 0
+    n_ships = 0
+    by_len_obs: dict = {}
+    for _, (n, fleet, ships) in games:
+        for cells in ships:
+            t = ship_touches_border(n, cells)
+            d = ship_border_distance(n, cells)
+            obs_touch += t
+            obs_dist += d
+            n_ships += 1
+            rec = by_len_obs.setdefault(len(cells), [0, 0, 0])
+            rec[0] += t
+            rec[1] += d
+            rec[2] += 1
+    if not n_ships:
+        print("  no ships to analyse")
+        return 1.0
+
+    # ---- null: re-simulate the whole corpus, `trials` times ------------ #
+    null_touch, null_dist = [], []
+    by_len_null: dict = {}
+    print(f"  simulating {trials} replicas of the {len(games)}-game corpus...")
+    for _ in range(trials):
+        tt = dd = cc = 0
+        per: dict = {}
+        for _, (n, fleet, _) in games:
+            lay = random_uniform_layout(n, fleet, rng, sweeps=80)
+            if lay is None:
+                continue
+            for p in lay:
+                t = ship_touches_border(n, p.cells)
+                tt += t
+                dd += ship_border_distance(n, p.cells)
+                cc += 1
+                r = per.setdefault(p.size, [0, 0])
+                r[0] += t
+                r[1] += 1
+        if cc != n_ships:
+            continue  # incomplete replica; discard
+        null_touch.append(tt)
+        null_dist.append(dd)
+        for s, (t, c) in per.items():
+            by_len_null.setdefault(s, []).append(t / c)
+
+    if len(null_touch) < 30:
+        print(f"  only {len(null_touch)} usable replicas; cannot test")
+        return 1.0
+
+    mu = statistics.mean(null_touch)
+    sd = statistics.pstdev(null_touch) or 1e-9
+    z = (obs_touch - mu) / sd
+    hi = (sum(1 for v in null_touch if v >= obs_touch) + 1) / (len(null_touch) + 1)
+    lo = (sum(1 for v in null_touch if v <= obs_touch) + 1) / (len(null_touch) + 1)
+
+    mu_d = statistics.mean(null_dist)
+    sd_d = statistics.pstdev(null_dist) or 1e-9
+
+    print(f"\n  POOLED over all {n_ships} ships")
+    print(f"    touching the border : {obs_touch} observed " f"({obs_touch / n_ships:.1%})")
+    print(f"    uniform expectation : {mu:.1f} +/- {sd:.1f} " f"({mu / n_ships:.1%})")
+    print(f"    z = {z:+.2f}   p(excess) = {hi:.3f}   p(deficit) = {lo:.3f}")
+    print(f"    mean distance to wall: {obs_dist / n_ships:.2f} observed, " f"{mu_d / n_ships:.2f} +/- {sd_d / n_ships:.2f} uniform")
+
+    # detectable effect size at ~80% power, two-sided
+    mde = 2.8 * sd / n_ships
+    print(f"    with {n_ships} ships this test can detect an excess of about " f"{mde:.1%}")
+
+    # ---- per ship length ----------------------------------------------- #
+    print(f"\n  BY SHIP LENGTH")
+    print(f'    {"len":>4} {"ships":>6} {"observed":>9} {"uniform":>9} ' f'{"z":>7} {"p":>7}')
+    for s in sorted(by_len_obs, reverse=True):
+        t, d, c = by_len_obs[s]
+        draws = by_len_null.get(s, [])
+        if len(draws) < 30:
+            continue
+        m = statistics.mean(draws)
+        sdev = statistics.pstdev(draws) or 1e-9
+        o = t / c
+        pz = (o - m) / sdev
+        pp = (sum(1 for v in draws if v >= o) + 1) / (len(draws) + 1)
+        flag = "  <-- excess" if pp < 0.05 else ""
+        print(f"    {s:>4} {c:>6} {o:>9.3f} {m:>9.3f} {pz:>+7.2f} " f"{pp:>7.3f}{flag}")
+
+    return min(hi, lo)
+
+
+def report_baselines(games):
+    """Descriptive only: how much edge-hugging the rules alone produce."""
+    configs: dict = {}
+    for _, (n, fleet, ships) in games:
+        configs.setdefault((n, tuple(fleet)), 0)
+        configs[(n, tuple(fleet))] += 1
+    print(f'  {"grid":>6} {"fleet":<16} {"games":>6} {"len":>4} ' f'{"lone":>7}')
+    for (n, fleet), g in sorted(configs.items()):
+        shown = set()
+        for s in sorted(set(fleet), reverse=True):
+            label = f"{n}x{n}" if s not in shown else ""
+            print(f"  {label:>6} {str(list(fleet)):<16} {g:>6} {s:>4} " f"{p_touch_border_lone(n, s):>7.3f}")
+            shown.add(s)
+
+
+# --------------------------------------------------------------------------- #
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("path", help="directory or glob of save files")
+    ap.add_argument("path", help="save file, glob, or directory to search recursively")
     ap.add_argument("--trials", type=int, default=400)
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
 
-    pattern = os.path.join(a.path, "*.json") if os.path.isdir(a.path) else a.path
+    root = Path(a.path)
+    if root.is_dir():
+        paths = (str(p) for p in root.rglob("*.json") if p.is_file())
+    elif root.is_file():
+        paths = [str(root)]
+    else:
+        paths = (p for p in glob.iglob(a.path, recursive=True) if os.path.isfile(p))
     games = []
     skipped = 0
-    for path in sorted(glob.glob(pattern)):
+    for path in sorted(paths):
         try:
             g = load_completed(path)
         except (OSError, ValueError, KeyError):
@@ -154,6 +310,16 @@ def main():
         print(f"  only {len(games)} game(s); this test needs ~100 to be " f"informative. Running anyway.")
     worst = test_uniformity(games, a.trials, random.Random(a.seed))
     print(f"\n  smallest p-value {worst:.3f}; with three statistics, treat " f"p < 0.02 as real evidence of bias.")
+
+    print("\nTest 3: are ships biased towards the edges?")
+    print("  Baselines -- P(a lone ship of this length touches the border):")
+    report_baselines(games)
+    w3 = test_edge_bias(games, a.trials, random.Random(a.seed + 1))
+    print(f"\n  pooled p-value {w3:.3f}")
+    print("  Reminder: a high observed rate is EXPECTED. Ships are extended")
+    print("  objects, and the no-touching rule makes wall positions cheaper in")
+    print("  free space, so uniform placement already hugs the edges. Only an")
+    print('  excess over the "uniform" column is evidence of generator bias.')
 
 
 if __name__ == "__main__":
